@@ -18,11 +18,14 @@ runlog="${2:?usage: lfg-resume-at <epoch-seconds> <run-log-path>}"
 
 [ -f "$runlog" ] || { echo "run log not found: $runlog" >&2; exit 1; }
 
-# The embedded shell command is wrapped in double quotes inside XML; refuse the
-# few characters that would need a full escaping layer to survive both.
-case "$runlog" in
-  *[\&\<\>\"\`\$]*) echo "run-log path contains XML/shell-unsafe characters (& < > \" \` \$): $runlog" >&2; exit 1 ;;
-esac
+# Every value interpolated into the plist rides inside double quotes in XML;
+# refuse the characters that would need a full escaping layer to survive both.
+xml_shell_safe() {
+  case "$2" in
+    *[\&\<\>\"\`\$]*) echo "$1 contains XML/shell-unsafe characters (& < > \" \` \$): $2" >&2; exit 1 ;;
+  esac
+}
+xml_shell_safe "run-log path" "$runlog"
 
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 wd_bin="$script_dir/lfg-resume-watchdog"
@@ -32,6 +35,10 @@ wd_bin="$script_dir/lfg-resume-watchdog"
 agents_dir="$HOME/Library/LaunchAgents"
 mkdir -p "$agents_dir"
 claude_bin="$(command -v claude || echo "$HOME/.local/bin/claude")"
+
+xml_shell_safe "watchdog path" "$wd_bin"
+xml_shell_safe "claude path" "$claude_bin"
+xml_shell_safe "LaunchAgents dir" "$agents_dir"
 
 fmt() { date -r "$1" "+$2" 2>/dev/null || date -d "@$1" "+$2"; }
 
