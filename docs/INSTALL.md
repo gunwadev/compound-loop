@@ -10,14 +10,18 @@
 ## 1. Skills
 
 ```bash
+mkdir -p ~/.claude/skills
 cp -r skills/lfg skills/gaps ~/.claude/skills/
 ```
 
 ## 2. Scripts
 
 ```bash
-cp bin/usage-probe bin/lfg-resume-at bin/lfg-resume-watchdog ~/bin/   # any PATH dir
+mkdir -p ~/bin    # or any PATH dir — keep all three scripts in the SAME dir
+cp bin/usage-probe bin/lfg-resume-at bin/lfg-resume-watchdog ~/bin/
 ```
+
+`lfg-resume-at` locates `lfg-resume-watchdog` next to itself first, then on PATH, and refuses to schedule if launchd rejects a job — no silent failures.
 
 ## 3. Config
 

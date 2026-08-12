@@ -2,6 +2,8 @@
 
 An autonomous, self-limiting agent loop for [Claude Code](https://claude.com/claude-code) on a **capped subscription plan**. You frame a task in one message and walk away; the loop plans, gets the plan QA'd by a second model family, builds, verifies, gets the work QA'd by a third, logs everything durably, and notifies you when it is done — or pauses itself before it burns your quota and schedules its own resume.
 
+**What this is, honestly:** a skill contract Claude Code follows plus helper scripts — not a daemon that mechanically enforces the rules. The budget caps, retry limits, and phase gates are instructions the model executes (and, in our experience, follows — the run logs prove each gate fired). The scripts (`usage-probe`, `lfg-resume-at`, the hooks) are the parts that run as real code.
+
 Built by a solo developer who kept losing work to context compaction, kept re-deriving old debugging discoveries, and once watched a subagent fan-out drain a whole 5-hour quota window in minutes. Every design choice traces back to one goal: **never lose work, never repeat work, never trust unverified work.**
 
 ## The five pillars (and why no existing tool had all of them)
@@ -38,9 +40,10 @@ guard rails, always on: 30-point budget cap · no-progress detection ·
 
 ```bash
 git clone <this repo> && cd compound-loop
+mkdir -p ~/.claude/skills ~/bin ~/.config/lfg
 cp -r skills/lfg skills/gaps ~/.claude/skills/
-cp bin/* ~/bin/                              # or anywhere on PATH
-mkdir -p ~/.config/lfg && cp config.example ~/.config/lfg/config   # then edit
+cp bin/* ~/bin/                              # or any PATH dir — keep the three together
+cp config.example ~/.config/lfg/config      # then edit
 # statusline snippet + SessionStart hook: see docs/INSTALL.md
 ```
 

@@ -4,10 +4,12 @@
 # Usage: lfg-resume-at <epoch-seconds> <run-log-path>
 #
 # Creates a one-shot launchd agent that, at the given time, launches
-# `claude -p` pointed at the run log. The launchd job unloads itself after
-# firing (RunAtLoad=false, StartCalendarInterval one-shot semantics handled
-# by self-removal inside the command). Used by the lfg usage guard when the
-# 5-hour window is exhausted: pause now, resume at reset + buffer.
+# `claude -p` pointed at the run log, plus a +30 min watchdog job that
+# alerts if the resume never fired. Both jobs self-remove after running.
+#
+# macOS launchd. Linux port: replace the plist blocks with
+#   systemd-run --user --on-calendar="<time>" claude -p "Resume the paused lfg run at <runlog>"
+# and call lfg-resume-watchdog from a second timer.
 
 set -euo pipefail
 
@@ -16,16 +18,27 @@ runlog="${2:?usage: lfg-resume-at <epoch-seconds> <run-log-path>}"
 
 [ -f "$runlog" ] || { echo "run log not found: $runlog" >&2; exit 1; }
 
-label="com.lfg.resume.$(date -r "$when" +%Y%m%d%H%M 2>/dev/null || date -d "@$when" +%Y%m%d%H%M)"
-plist="$HOME/Library/LaunchAgents/$label.plist"
+# The embedded shell command is wrapped in double quotes inside XML; refuse the
+# few characters that would need a full escaping layer to survive both.
+case "$runlog" in
+  *[\&\<\>\"\`\$]*) echo "run-log path contains XML/shell-unsafe characters (& < > \" \` \$): $runlog" >&2; exit 1 ;;
+esac
+
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+wd_bin="$script_dir/lfg-resume-watchdog"
+[ -x "$wd_bin" ] || wd_bin="$(command -v lfg-resume-watchdog || true)"
+[ -n "$wd_bin" ] || { echo "lfg-resume-watchdog not found (looked in $script_dir and PATH)" >&2; exit 1; }
+
+agents_dir="$HOME/Library/LaunchAgents"
+mkdir -p "$agents_dir"
 claude_bin="$(command -v claude || echo "$HOME/.local/bin/claude")"
 
-minute=$(date -r "$when" +%M 2>/dev/null || date -d "@$when" +%M)
-hour=$(date -r "$when" +%H 2>/dev/null || date -d "@$when" +%H)
-day=$(date -r "$when" +%d 2>/dev/null || date -d "@$when" +%d)
-month=$(date -r "$when" +%m 2>/dev/null || date -d "@$when" +%m)
+fmt() { date -r "$1" "+$2" 2>/dev/null || date -d "@$1" "+$2"; }
 
-cat > "$plist" <<PLIST
+make_job() {
+  # make_job <label> <fire-epoch> <command-string>
+  local label="$1" fire="$2" cmd="$3" plist="$agents_dir/$1.plist"
+  cat > "$plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -35,14 +48,14 @@ cat > "$plist" <<PLIST
   <array>
     <string>/bin/bash</string>
     <string>-lc</string>
-    <string>"$claude_bin" -p "Resume the paused lfg run. Read the run log at $runlog, find the Pause State checkpoint, and continue the loop from exactly where it stopped. Follow the lfg skill."; launchctl bootout gui/\$(id -u)/$label 2>/dev/null; rm -f "$plist"</string>
+    <string>$cmd; launchctl bootout gui/\$(id -u)/$label 2>/dev/null; rm -f "$plist"</string>
   </array>
   <key>StartCalendarInterval</key>
   <dict>
-    <key>Month</key><integer>${month#0}</integer>
-    <key>Day</key><integer>${day#0}</integer>
-    <key>Hour</key><integer>${hour#0}</integer>
-    <key>Minute</key><integer>${minute#0}</integer>
+    <key>Month</key><integer>$(( $(fmt "$fire" %m | sed 's/^0//') ))</integer>
+    <key>Day</key><integer>$(( $(fmt "$fire" %d | sed 's/^0//') ))</integer>
+    <key>Hour</key><integer>$(( $(fmt "$fire" %H | sed 's/^0//') ))</integer>
+    <key>Minute</key><integer>$(( $(fmt "$fire" %M | sed 's/^0//') ))</integer>
   </dict>
   <key>RunAtLoad</key><false/>
   <key>StandardOutPath</key><string>/tmp/$label.log</string>
@@ -50,45 +63,23 @@ cat > "$plist" <<PLIST
 </dict>
 </plist>
 PLIST
+  launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null || launchctl load "$plist" 2>/dev/null || true
+  # Verify registration — never report success for a job launchd rejected.
+  if ! launchctl list "$label" >/dev/null 2>&1; then
+    echo "FAILED to register launchd job $label — resume is NOT scheduled" >&2
+    rm -f "$plist"
+    return 1
+  fi
+}
 
-launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null || launchctl load "$plist"
+label="com.lfg.resume.$(fmt "$when" %Y%m%d%H%M)"
+make_job "$label" "$when" \
+  "\"$claude_bin\" -p \"Resume the paused lfg run. Read the run log at $runlog, find the Pause State checkpoint, and continue the loop from exactly where it stopped. Follow the lfg skill.\""
 
-# Watchdog: 30 min after the resume time, verify the run log actually moved.
-# Catches silent resume failures (claude fails to start, still limited, crash).
 wd_when=$((when + 1800))
-wd_label="com.lfg.watchdog.$(date -r "$wd_when" +%Y%m%d%H%M 2>/dev/null || date -d "@$wd_when" +%Y%m%d%H%M)"
-wd_plist="$HOME/Library/LaunchAgents/$wd_label.plist"
-wd_minute=$(date -r "$wd_when" +%M 2>/dev/null || date -d "@$wd_when" +%M)
-wd_hour=$(date -r "$wd_when" +%H 2>/dev/null || date -d "@$wd_when" +%H)
-wd_day=$(date -r "$wd_when" +%d 2>/dev/null || date -d "@$wd_when" +%d)
-wd_month=$(date -r "$wd_when" +%m 2>/dev/null || date -d "@$wd_when" +%m)
+wd_label="com.lfg.watchdog.$(fmt "$wd_when" %Y%m%d%H%M)"
+make_job "$wd_label" "$wd_when" "\"$wd_bin\" $when \"$runlog\""
 
-cat > "$wd_plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>Label</key><string>$wd_label</string>
-  <key>ProgramArguments</key>
-  <array>
-    <string>/bin/bash</string>
-    <string>-lc</string>
-    <string>"\$HOME/bin/lfg-resume-watchdog" $when "$runlog"; launchctl bootout gui/\$(id -u)/$wd_label 2>/dev/null; rm -f "$wd_plist"</string>
-  </array>
-  <key>StartCalendarInterval</key>
-  <dict>
-    <key>Month</key><integer>${wd_month#0}</integer>
-    <key>Day</key><integer>${wd_day#0}</integer>
-    <key>Hour</key><integer>${wd_hour#0}</integer>
-    <key>Minute</key><integer>${wd_minute#0}</integer>
-  </dict>
-  <key>RunAtLoad</key><false/>
-</dict>
-</plist>
-PLIST
-
-launchctl bootstrap "gui/$(id -u)" "$wd_plist" 2>/dev/null || launchctl load "$wd_plist"
-
-echo "resume scheduled: $(date -r "$when" 2>/dev/null || date -d "@$when") -> $runlog"
+echo "resume scheduled: $(fmt "$when" '%Y-%m-%d %H:%M') -> $runlog"
 echo "job: $label"
 echo "watchdog: $wd_label (+30min)"

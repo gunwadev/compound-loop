@@ -4,9 +4,9 @@
 # Prints one JSON object and exits 0. Consumers (the lfg usage guard) parse it.
 #
 # Sources:
-#   claude      — cached statusline rate_limits (written by the statusline shim in
-#                 ~/.claude/statusline/verifier-statusline.sh). This is Claude's REAL
-#                 5-hour and 7-day window state, not an estimate.
+#   claude      — cached statusline rate_limits (written by the bundled
+#                 statusline/usage-cache-snippet.sh — see INSTALL). This is Claude's
+#                 REAL 5-hour and 7-day window state, not an estimate.
 #   codex       — best-effort: last limit error recorded by callers (see record subcommand).
 #   antigravity — best-effort: same mechanism.
 #
