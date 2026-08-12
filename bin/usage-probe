@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# usage-probe — machine-readable AI-tool usage/limit state for agents.
+#
+# Prints one JSON object and exits 0. Consumers (the lfg usage guard) parse it.
+#
+# Sources:
+#   claude      — cached statusline rate_limits (written by the statusline shim in
+#                 ~/.claude/statusline/verifier-statusline.sh). This is Claude's REAL
+#                 5-hour and 7-day window state, not an estimate.
+#   codex       — best-effort: last limit error recorded by callers (see record subcommand).
+#   antigravity — best-effort: same mechanism.
+#
+# Usage:
+#   usage-probe                 # print combined JSON
+#   usage-probe record <tool> <note>   # record a limit sighting for codex/antigravity
+#
+# Staleness: claude.stale=true when the cache is older than STALE_SECONDS (default 6h).
+# A stale reading means no interactive Claude session has rendered a statusline recently;
+# treat percentages as unknown, not as zero.
+
+set -euo pipefail
+
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/usage-probe"
+STALE_SECONDS="${USAGE_PROBE_STALE_SECONDS:-21600}"
+mkdir -p "$CACHE_DIR"
+
+if [ "${1:-}" = "record" ]; then
+  tool="${2:?usage: usage-probe record <tool> <note>}"
+  note="${3:-limit hit}"
+  jq -n --arg note "$note" '{note: $note, recorded_at: (now | floor)}' \
+    > "$CACHE_DIR/$tool.json"
+  exit 0
+fi
+
+now=$(date +%s)
+
+claude_json='{"source":"none","stale":true,"note":"no statusline cache yet; open an interactive Claude session to populate"}'
+if [ -f "$CACHE_DIR/claude.json" ]; then
+  claude_json=$(jq --argjson now "$now" --argjson stale_s "$STALE_SECONDS" '
+    . + {
+      source: "statusline",
+      age_seconds: ($now - .updated_at),
+      stale: (($now - .updated_at) > $stale_s)
+    }' "$CACHE_DIR/claude.json")
+fi
+
+best_effort() {
+  local f="$CACHE_DIR/$1.json"
+  if [ -f "$f" ]; then
+    jq --argjson now "$now" '. + {source: "recorded", age_seconds: ($now - .recorded_at)}' "$f"
+  else
+    printf '{"source":"none","note":"no limit sightings recorded"}'
+  fi
+}
+
+jq -n \
+  --argjson claude "$claude_json" \
+  --argjson codex "$(best_effort codex)" \
+  --argjson antigravity "$(best_effort antigravity)" \
+  --argjson now "$now" \
+  '{checked_at: $now, claude: $claude, codex: $codex, antigravity: $antigravity}'

@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# lfg-resume-at — schedule a one-shot autonomous resume of a paused lfg run.
+#
+# Usage: lfg-resume-at <epoch-seconds> <run-log-path>
+#
+# Creates a one-shot launchd agent that, at the given time, launches
+# `claude -p` pointed at the run log. The launchd job unloads itself after
+# firing (RunAtLoad=false, StartCalendarInterval one-shot semantics handled
+# by self-removal inside the command). Used by the lfg usage guard when the
+# 5-hour window is exhausted: pause now, resume at reset + buffer.
+
+set -euo pipefail
+
+when="${1:?usage: lfg-resume-at <epoch-seconds> <run-log-path>}"
+runlog="${2:?usage: lfg-resume-at <epoch-seconds> <run-log-path>}"
+
+[ -f "$runlog" ] || { echo "run log not found: $runlog" >&2; exit 1; }
+
+label="com.lfg.resume.$(date -r "$when" +%Y%m%d%H%M 2>/dev/null || date -d "@$when" +%Y%m%d%H%M)"
+plist="$HOME/Library/LaunchAgents/$label.plist"
+claude_bin="$(command -v claude || echo "$HOME/.local/bin/claude")"
+
+minute=$(date -r "$when" +%M 2>/dev/null || date -d "@$when" +%M)
+hour=$(date -r "$when" +%H 2>/dev/null || date -d "@$when" +%H)
+day=$(date -r "$when" +%d 2>/dev/null || date -d "@$when" +%d)
+month=$(date -r "$when" +%m 2>/dev/null || date -d "@$when" +%m)
+
+cat > "$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$label</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-lc</string>
+    <string>"$claude_bin" -p "Resume the paused lfg run. Read the run log at $runlog, find the Pause State checkpoint, and continue the loop from exactly where it stopped. Follow the lfg skill."; launchctl bootout gui/\$(id -u)/$label 2>/dev/null; rm -f "$plist"</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Month</key><integer>${month#0}</integer>
+    <key>Day</key><integer>${day#0}</integer>
+    <key>Hour</key><integer>${hour#0}</integer>
+    <key>Minute</key><integer>${minute#0}</integer>
+  </dict>
+  <key>RunAtLoad</key><false/>
+  <key>StandardOutPath</key><string>/tmp/$label.log</string>
+  <key>StandardErrorPath</key><string>/tmp/$label.err</string>
+</dict>
+</plist>
+PLIST
+
+launchctl bootstrap "gui/$(id -u)" "$plist" 2>/dev/null || launchctl load "$plist"
+
+# Watchdog: 30 min after the resume time, verify the run log actually moved.
+# Catches silent resume failures (claude fails to start, still limited, crash).
+wd_when=$((when + 1800))
+wd_label="com.lfg.watchdog.$(date -r "$wd_when" +%Y%m%d%H%M 2>/dev/null || date -d "@$wd_when" +%Y%m%d%H%M)"
+wd_plist="$HOME/Library/LaunchAgents/$wd_label.plist"
+wd_minute=$(date -r "$wd_when" +%M 2>/dev/null || date -d "@$wd_when" +%M)
+wd_hour=$(date -r "$wd_when" +%H 2>/dev/null || date -d "@$wd_when" +%H)
+wd_day=$(date -r "$wd_when" +%d 2>/dev/null || date -d "@$wd_when" +%d)
+wd_month=$(date -r "$wd_when" +%m 2>/dev/null || date -d "@$wd_when" +%m)
+
+cat > "$wd_plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>$wd_label</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>-lc</string>
+    <string>"\$HOME/bin/lfg-resume-watchdog" $when "$runlog"; launchctl bootout gui/\$(id -u)/$wd_label 2>/dev/null; rm -f "$wd_plist"</string>
+  </array>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Month</key><integer>${wd_month#0}</integer>
+    <key>Day</key><integer>${wd_day#0}</integer>
+    <key>Hour</key><integer>${wd_hour#0}</integer>
+    <key>Minute</key><integer>${wd_minute#0}</integer>
+  </dict>
+  <key>RunAtLoad</key><false/>
+</dict>
+</plist>
+PLIST
+
+launchctl bootstrap "gui/$(id -u)" "$wd_plist" 2>/dev/null || launchctl load "$wd_plist"
+
+echo "resume scheduled: $(date -r "$when" 2>/dev/null || date -d "@$when") -> $runlog"
+echo "job: $label"
+echo "watchdog: $wd_label (+30min)"

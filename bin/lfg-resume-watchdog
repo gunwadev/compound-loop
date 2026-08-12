@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# lfg-resume-watchdog — fired ~30 min after a scheduled lfg resume.
+# If the run log has not been modified since the resume time, the resume
+# died silently (claude failed to start, still rate-limited, crash).
+# Alert the user and record the failure in the run log itself.
+
+set -euo pipefail
+
+resume_epoch="${1:?usage: lfg-resume-watchdog <resume-epoch> <run-log-path>}"
+runlog="${2:?usage: lfg-resume-watchdog <resume-epoch> <run-log-path>}"
+
+[ -f "$runlog" ] || exit 0
+
+mtime=$(stat -f %m "$runlog" 2>/dev/null || stat -c %Y "$runlog" 2>/dev/null)
+
+if [ "$mtime" -lt "$resume_epoch" ]; then
+  {
+    echo ""
+    echo "> [!failure] $(date '+%Y-%m-%d %H:%M') — WATCHDOG: scheduled auto-resume did NOT fire (run log untouched since pause). Resume manually: claude -p \"Resume the paused lfg run at $runlog\""
+  } >> "$runlog"
+  osascript -e "display notification \"lfg auto-resume did NOT fire — run log: ${runlog##*/}\" with title \"lfg watchdog\" sound name \"Basso\"" 2>/dev/null || true
+fi

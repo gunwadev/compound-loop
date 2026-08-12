@@ -1,0 +1,10 @@
+# compound-loop config — copy to ~/.config/lfg/config and edit.
+# Shell-sourceable KEY=VALUE, read by the skills at run time.
+
+# Where run logs and plan files live (any folder you keep notes in).
+# Runs are written to $LFG_VAULT/<project>/sessions/
+LFG_VAULT="$HOME/notes/projects"
+
+# Optional: Notion page ID of a hub page for run-log mirrors.
+# Leave empty to skip Notion entirely (vault-only logging).
+LFG_NOTION_HUB=""
